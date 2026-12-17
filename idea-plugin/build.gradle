@@ -14,7 +14,7 @@ dependencies {
     implementation project(':jdk17')
 
     intellijPlatform {
-        intellijIdeaCommunity('2026.3.1')
+        intellijIdea('2026.3.1')
     }
 }
 
