@@ -8,7 +8,7 @@
     <idea-version since-build="263" />
     <extensions defaultExtensionNs="com.intellij">
         <runConfigurationExtension implementation="io.github.seraphina.methodswap.runconfig.MethodSwapRunConfigurationExtension" />
-        <projectService serviceImplementation="io.github.seraphina.methodswap.project.MethodSwapProjectService" />
+        <postStartupActivity implementation="io.github.seraphina.methodswap.project.MethodSwapStartupActivity" />
         <notificationGroup id="MethodSwap" displayType="BALLOON" />
     </extensions>
 </idea-plugin>

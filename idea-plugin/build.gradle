@@ -3,6 +3,8 @@ plugins {
     id 'org.jetbrains.intellij.platform' version '2.20.1'
 }
 
+version = '1.0.1-SNAPSHOT'
+
 repositories {
     intellijPlatform {
         defaultRepositories()
@@ -10,8 +12,7 @@ repositories {
 }
 
 dependencies {
-    implementation project(':common')
-    implementation project(':jdk17')
+    runtimeOnly project(':jdk17')
 
     intellijPlatform {
         intellijIdea('2026.3.1')
@@ -27,4 +28,28 @@ java {
 
 tasks.withType(JavaCompile).configureEach {
     options.release = 25
+}
+
+sourceSets {
+    integrationTest {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+
+tasks.register('verifyHotSwap', JavaExec) {
+    dependsOn tasks.named('integrationTestClasses'), project(':jdk17').tasks.named('jar')
+    classpath = sourceSets.integrationTest.runtimeClasspath
+    mainClass = 'io.github.seraphina.methodswap.process.HotSwapIntegrationTest'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    doFirst {
+        args layout.buildDirectory.dir('hotswap-integration').get().asFile.absolutePath,
+                project(':jdk17').tasks.named('jar').get().archiveFile.get().asFile.absolutePath,
+                javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }.get().executablePath.asFile.absolutePath,
+                rootProject.file('gradlew.bat').absolutePath
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyHotSwap')
 }
