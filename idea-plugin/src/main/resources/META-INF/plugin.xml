@@ -1,0 +1,8 @@
+<idea-plugin>
+    <id>io.github.seraphina.methodswap</id>
+    <name>MethodSwap</name>
+    <vendor>Seraphina</vendor>
+    <description>MethodSwap IntelliJ IDEA plugin</description>
+    <depends>com.intellij.modules.platform</depends>
+    <idea-version since-build="263" />
+</idea-plugin>
