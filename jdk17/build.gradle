@@ -15,3 +15,23 @@ java {
 tasks.withType(JavaCompile).configureEach {
     options.release = 17
 }
+
+tasks.named('jar') {
+    dependsOn project(':common').tasks.named('jar')
+    archiveBaseName = 'methodswap-agent-jdk17'
+    archiveVersion = '1.0'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from {
+        configurations.runtimeClasspath.collect { dependency ->
+            dependency.isDirectory() ? dependency : zipTree(dependency)
+        }
+    }
+    manifest {
+        attributes(
+            'Premain-Class': 'io.github.seraphina.methodswap.agent.MethodSwapBootstrap',
+            'Agent-Class': 'io.github.seraphina.methodswap.agent.MethodSwapBootstrap',
+            'Can-Redefine-Classes': 'true',
+            'Can-Retransform-Classes': 'true'
+        )
+    }
+}

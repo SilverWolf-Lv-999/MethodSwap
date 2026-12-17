@@ -4,5 +4,9 @@
     <vendor>Seraphina</vendor>
     <description>MethodSwap IntelliJ IDEA plugin</description>
     <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.java</depends>
     <idea-version since-build="263" />
+    <extensions defaultExtensionNs="com.intellij">
+        <runConfigurationExtension implementation="io.github.seraphina.methodswap.runconfig.MethodSwapRunConfigurationExtension" />
+    </extensions>
 </idea-plugin>

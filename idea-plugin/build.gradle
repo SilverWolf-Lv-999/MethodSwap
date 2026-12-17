@@ -15,6 +15,7 @@ dependencies {
 
     intellijPlatform {
         intellijIdea('2026.3.1')
+        bundledPlugin('com.intellij.java')
     }
 }
 
