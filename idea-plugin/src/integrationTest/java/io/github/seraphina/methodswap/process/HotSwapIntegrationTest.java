@@ -121,14 +121,137 @@ public final class HotSwapIntegrationTest {
                 }
             }
         }
+        verifyAddedClassDefinition(testRoot, agent, args[2]);
+    }
+
+    private static void verifyAddedClassDefinition(Path testRoot, Path agent, String javaExecutable) throws Exception {
+        Path project = Files.createTempDirectory(testRoot, "added-class-");
+        Path runtimeRoot = project.resolve("build/classes/java/main");
+        Path callerRoot = project.resolve("caller-classes");
+        Path updateRoot = project.resolve("out/production/main");
+        Path ready = project.resolve("ready");
+        Path loadCaller = project.resolve("load-caller");
+        Path callerReady = project.resolve("caller-ready");
+        Path invoke = project.resolve("invoke");
+        Path result = project.resolve("result");
+        Path targetSource = project.resolve("src/main/java/sample/AddedClassTarget.java");
+        Path callerSource = project.resolve("src/main/java/sample/DirectCaller.java");
+        Path directAddedSource = project.resolve("src/main/java/sample/DirectAdded.java");
+        Files.createDirectories(targetSource.getParent());
+        Files.writeString(targetSource, """
+                package sample;
+
+                import java.net.URLClassLoader;
+                import java.nio.file.Files;
+                import java.nio.file.Path;
+
+                public class AddedClassTarget {
+                    public static void main(String[] args) throws Exception {
+                        ClassLoader systemClassLoader = ClassLoader.getSystemClassLoader();
+                        URLClassLoader callerClassLoader = new URLClassLoader(new java.net.URL[]{Path.of(args[0]).toUri().toURL()}, systemClassLoader);
+                        Files.writeString(Path.of(args[1]), "ready");
+                        while (!Files.exists(Path.of(args[2]))) {
+                            Thread.sleep(25);
+                        }
+                        Class<?> directCaller = Class.forName("sample.DirectCaller", true, callerClassLoader);
+                        Files.writeString(Path.of(args[3]), "ready");
+                        while (!Files.exists(Path.of(args[4]))) {
+                            Thread.sleep(25);
+                        }
+                        int directValue = (int) directCaller.getMethod("value").invoke(null);
+                        Class<?> directAdded = Class.forName("sample.DirectAdded", false, callerClassLoader);
+                        Class<?> systemAdded = Class.forName("sample.DirectAdded", false, systemClassLoader);
+                        Files.writeString(Path.of(args[5]), directValue + ":" + (directAdded.getClassLoader() == callerClassLoader)
+                                + ":" + (systemAdded.getClassLoader() == systemClassLoader));
+                    }
+                }
+                """);
+        Files.writeString(callerSource, """
+                package sample;
+
+                public final class DirectCaller {
+                    public static int value() {
+                        return DirectAdded.value();
+                    }
+                }
+                """);
+        Files.writeString(directAddedSource, """
+                package sample;
+
+                public final class DirectAdded {
+                    public static int value() {
+                        return 42;
+                    }
+                }
+                """);
+        compile(runtimeRoot, agent, targetSource);
+        compile(callerRoot, agent, callerSource, directAddedSource);
+        Files.delete(callerRoot.resolve("sample/DirectAdded.class"));
+        compile(updateRoot, agent, directAddedSource);
+        Process process = new ProcessBuilder(javaExecutable, "-javaagent:" + agent, "-cp", runtimeRoot + java.io.File.pathSeparator + agent,
+                "sample.AddedClassTarget", callerRoot.toString(), ready.toString(), loadCaller.toString(), callerReady.toString(), invoke.toString(), result.toString())
+                .directory(project.toFile()).redirectErrorStream(true).redirectOutput(project.resolve("process.log").toFile()).start();
+        try {
+            long readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (!Files.exists(ready) && System.nanoTime() < readyDeadline) {
+                Thread.sleep(50);
+            }
+            if (!Files.exists(ready)) {
+                throw new AssertionError("Added class target did not start: " + Files.readString(project.resolve("process.log")));
+            }
+            JvmUpdateClient.Discovery discovery = JvmUpdateClient.discover(project, "sample.AddedClassTarget");
+            if (discovery.targets().size() != 1) {
+                throw new AssertionError("Added class target discovery failed: " + discovery);
+            }
+            List<JvmUpdateClient.ClassFile> update = List.of(new JvmUpdateClient.ClassFile(updateRoot, Path.of("sample/DirectAdded.class")));
+            JvmUpdateClient.Result first = JvmUpdateClient.apply(discovery.targets().getFirst(), update, agent);
+            if (first.applied() != 1 || !first.errors().isEmpty()) {
+                throw new AssertionError("Initial system class definition failed: " + first);
+            }
+            Files.writeString(loadCaller, "1");
+            long callerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (!Files.exists(callerReady) && System.nanoTime() < callerDeadline) {
+                Thread.sleep(50);
+            }
+            if (!Files.exists(callerReady)) {
+                throw new AssertionError("Direct caller did not load: " + Files.readString(project.resolve("process.log")));
+            }
+            JvmUpdateClient.Result second = JvmUpdateClient.apply(discovery.targets().getFirst(), update, agent);
+            if (second.applied() != 1 || !second.errors().isEmpty()) {
+                throw new AssertionError("Direct caller class definition failed: " + second);
+            }
+            Files.writeString(invoke, "1");
+            long resultDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (!Files.exists(result) && System.nanoTime() < resultDeadline) {
+                Thread.sleep(50);
+            }
+            if (!Files.exists(result) || !Files.readString(result).equals("42:true:true")) {
+                throw new AssertionError("Added class loader selection failed: " + (Files.exists(result) ? Files.readString(result) : Files.readString(project.resolve("process.log"))));
+            }
+            if (!process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                throw new AssertionError("Added class target did not exit cleanly: " + Files.readString(project.resolve("process.log")));
+            }
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
     }
 
     private static void compile(Path project, Path output, String source, Path agent) throws Exception {
         Path sourceFile = project.resolve("src/main/java/sample/Target.java");
         Files.createDirectories(sourceFile.getParent());
-        Files.createDirectories(output);
         Files.writeString(sourceFile, source);
-        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, "--release", "17", "-cp", agent.toString(), "-d", output.toString(), sourceFile.toString());
+        compile(output, agent, sourceFile);
+    }
+
+    private static void compile(Path output, Path agent, Path... sourceFiles) throws Exception {
+        Files.createDirectories(output);
+        List<String> arguments = new ArrayList<>(List.of("--release", "17", "-cp", agent.toString(), "-d", output.toString()));
+        for (Path sourceFile : sourceFiles) {
+            arguments.add(sourceFile.toString());
+        }
+        int result = ToolProvider.getSystemJavaCompiler().run(null, null, null, arguments.toArray(String[]::new));
         if (result != 0) {
             throw new AssertionError("Fixture compilation failed: " + result);
         }

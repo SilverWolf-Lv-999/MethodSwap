@@ -104,8 +104,15 @@ public final class JvmUpdateClient {
                     roots = List.of(outputRoot);
                 }
                 if (roots.isEmpty()) {
-                    skipped++;
-                    continue;
+                    List<Path> directoryRoots = target.classRoots().stream().filter(Files::isDirectory).toList();
+                    if (directoryRoots.contains(outputRoot)) {
+                        roots = List.of(outputRoot);
+                    } else if (directoryRoots.size() == 1) {
+                        roots = directoryRoots;
+                    } else {
+                        errors.add("Cannot determine runtime class root for newly added " + classFile.relativePath() + ": " + directoryRoots);
+                        continue;
+                    }
                 }
                 if (roots.size() != 1) {
                     errors.add("Ambiguous runtime class roots for " + classFile.relativePath() + ": " + roots);

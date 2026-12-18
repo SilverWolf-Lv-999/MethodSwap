@@ -5,6 +5,7 @@ import io.github.seraphina.methodswap.utility.LoadedClassRegistryUtility;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.lang.instrument.ClassDefinition;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
@@ -32,7 +33,7 @@ public final class ClassUpdateService {
             @Override
             public byte[] transform(Module module, ClassLoader loader, String className, Class<?> classBeingRedefined, ProtectionDomain protectionDomain, byte[] classfileBuffer) {
                 if (classBeingRedefined == null) {
-                    LoadedClassRegistryUtility.record(loader, className, protectionDomain);
+                    LoadedClassRegistryUtility.record(loader, className, protectionDomain, classfileBuffer);
                     return null;
                 }
                 synchronized (replacementBytecode) {
@@ -103,7 +104,18 @@ public final class ClassUpdateService {
         }
         int applied = 0;
         byte[] bytecode = Files.readAllBytes(classFile);
-        for (Class<?> loadedClass : LoadedClassRegistryUtility.findLoadedClasses(internalClassName, classRoot)) {
+        Class<?> directCallerClass = AddedClassDefinitionService.defineForDirectCallerIfAbsent(classRoot, internalClassName, bytecode);
+        if (directCallerClass != null) {
+            LOGGER.log(System.Logger.Level.INFO, "Defined newly added class for direct caller: " + directCallerClass.getName() + " via " + directCallerClass.getClassLoader());
+            return 1;
+        }
+        List<Class<?>> loadedClasses = LoadedClassRegistryUtility.findLoadedClasses(internalClassName, classRoot);
+        if (loadedClasses.isEmpty()) {
+            Class<?> definedClass = AddedClassDefinitionService.define(classRoot, internalClassName, bytecode);
+            LOGGER.log(System.Logger.Level.INFO, "Defined newly added class: " + definedClass.getName() + " via " + definedClass.getClassLoader());
+            return 1;
+        }
+        for (Class<?> loadedClass : loadedClasses) {
             if (!instrumentation.isModifiableClass(loadedClass)) {
                 failures.add(loadedClass.getName() + ": class is not modifiable");
                 continue;
@@ -113,10 +125,10 @@ public final class ClassUpdateService {
                 previousBytecode = replacementBytecode.put(loadedClass, bytecode);
             }
             try {
-                instrumentation.retransformClasses(loadedClass);
+                instrumentation.redefineClasses(new ClassDefinition(loadedClass, bytecode));
                 applied++;
                 LOGGER.log(System.Logger.Level.INFO, "Applied local class update: " + loadedClass.getName());
-            } catch (UnmodifiableClassException | RuntimeException | LinkageError exception) {
+            } catch (ClassNotFoundException | UnmodifiableClassException | RuntimeException | LinkageError exception) {
                 synchronized (replacementBytecode) {
                     if (previousBytecode == null) {
                         replacementBytecode.remove(loadedClass);
