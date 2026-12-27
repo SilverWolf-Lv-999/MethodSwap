@@ -4,6 +4,7 @@ plugins {
 
 dependencies {
     api project(':common')
+    implementation 'net.java.dev.jna:jna:5.17.0'
 }
 
 java {
@@ -14,6 +15,31 @@ java {
 
 tasks.withType(JavaCompile).configureEach {
     options.release = 17
+}
+
+def nativeOutputDirectory = layout.buildDirectory.dir('generated/native-resources')
+sourceSets.main.resources.srcDir(nativeOutputDirectory)
+
+tasks.register('buildJvmtiNative', Exec) {
+    def nativeOutput = nativeOutputDirectory.map { it.file('native/windows-x86-64/methodswap-jvmti.dll') }
+    onlyIf {
+        System.getProperty('os.name', '').toLowerCase().contains('win')
+                && System.getProperty('os.arch', '').toLowerCase() in ['amd64', 'x86_64']
+    }
+    inputs.file('src/main/native/methodswap-jvmti.c')
+    outputs.file(nativeOutput)
+    doFirst {
+        def javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(17) }.get().metadata.installationPath.asFile
+        nativeOutput.get().asFile.parentFile.mkdirs()
+        commandLine 'gcc', '-shared', '-O2', '-I' + new File(javaHome, 'include').absolutePath,
+                '-I' + new File(javaHome, 'include/win32').absolutePath,
+                'src/main/native/methodswap-jvmti.c', new File(javaHome, 'lib/jvm.lib').absolutePath,
+                '-o', nativeOutput.get().asFile.absolutePath
+    }
+}
+
+tasks.named('processResources') {
+    dependsOn tasks.named('buildJvmtiNative')
 }
 
 tasks.named('jar') {

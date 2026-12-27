@@ -108,6 +108,40 @@ public final class LoadedClassRegistryUtility {
         return classLoaders;
     }
 
+    public static List<Class<?>> findDirectCallerClasses(String internalClassName, Path classRoot) {
+        List<Map.Entry<ClassLoader, String>> callerEntries = new ArrayList<>();
+        Path normalizedClassRoot = classRoot.toAbsolutePath().normalize();
+        synchronized (LOADED_CLASSES_BY_LOADER) {
+            List<DirectCallerRecord> callerRecords = DIRECT_CALLERS_BY_TARGET.get(internalClassName);
+            if (callerRecords == null) {
+                return List.of();
+            }
+            for (DirectCallerRecord callerRecord : callerRecords) {
+                ClassLoader classLoader = callerRecord.classLoader().get();
+                if (classLoader == null) {
+                    continue;
+                }
+                Map<String, LoadedClassRecord> classes = LOADED_CLASSES_BY_LOADER.get(classLoader);
+                LoadedClassRecord callerClass = classes == null ? null : classes.get(callerRecord.internalClassName());
+                if (callerClass != null && normalizedClassRoot.equals(callerClass.codeSource())) {
+                    callerEntries.add(Map.entry(classLoader, callerRecord.internalClassName()));
+                }
+            }
+        }
+        List<Class<?>> callerClasses = new ArrayList<>();
+        Map<Class<?>, Boolean> seenClasses = new IdentityHashMap<>();
+        for (Map.Entry<ClassLoader, String> callerEntry : callerEntries) {
+            try {
+                Class<?> callerClass = Class.forName(callerEntry.getValue().replace('/', '.'), false, callerEntry.getKey());
+                if (callerClass.getClassLoader() == callerEntry.getKey() && seenClasses.put(callerClass, Boolean.TRUE) == null) {
+                    callerClasses.add(callerClass);
+                }
+            } catch (ClassNotFoundException ignored) {
+            }
+        }
+        return callerClasses;
+    }
+
     private static byte[] readClassfileBuffer(Class<?> loadedClass) {
         String resourceName = loadedClass.getName().replace('.', '/') + ".class";
         ClassLoader classLoader = loadedClass.getClassLoader();

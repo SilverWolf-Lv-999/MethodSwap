@@ -11,6 +11,7 @@ public final class HotSwapIntegrationTest {
     public static void main(String[] args) throws Exception {
         Path testRoot = Files.createDirectories(Path.of(args[0]));
         Path agent = Path.of(args[1]).toAbsolutePath();
+        Path nativeAgent = JvmUpdateClient.extractNativeAgent(agent);
         String source;
         try (var stream = HotSwapIntegrationTest.class.getResourceAsStream("/hotswap/Target.java")) {
             source = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
@@ -33,15 +34,19 @@ public final class HotSwapIntegrationTest {
                         tasks.named('run', JavaExec) {
                             executable = '%s'
                             classpath = files('build/classes/java/main', '%s')
-                            jvmArgs '-javaagent:%s'
+                            jvmArgs '-agentpath:%s', '-javaagent:%s'
                             args 'values.txt', 'stop', 'retransform'
                             workingDir = projectDir
                         }
                         """.formatted(agent.toString().replace('\\', '/'), javaExecutable.replace('\\', '/'),
-                        agent.toString().replace('\\', '/'), agent.toString().replace('\\', '/')));
+                        agent.toString().replace('\\', '/'), nativeAgent.toString().replace('\\', '/'),
+                        agent.toString().replace('\\', '/')));
                 command.addAll(List.of("cmd.exe", "/c", args[3], "-p", project.toString(), "--console=plain", "run"));
             } else {
                 command.add(javaExecutable);
+                if (!mode.equals("direct25")) {
+                    command.add("-agentpath:" + nativeAgent);
+                }
                 if (!mode.equals("attach17")) {
                     command.add("-javaagent:" + agent);
                 }
@@ -122,6 +127,109 @@ public final class HotSwapIntegrationTest {
             }
         }
         verifyAddedClassDefinition(testRoot, agent, args[2]);
+        verifyActiveLambdaFrame(testRoot, agent, nativeAgent, args[2]);
+    }
+
+    private static void verifyActiveLambdaFrame(Path testRoot, Path agent, Path nativeAgent, String javaExecutable) throws Exception {
+        Path project = Files.createTempDirectory(testRoot, "active-lambda-");
+        Path runtimeRoot = project.resolve("build/classes/java/main");
+        Path updateRoot = project.resolve("out/production/main");
+        Path sourceRoot = project.resolve("src/main/java/sample");
+        Path runnerSource = sourceRoot.resolve("Runner.java");
+        Path callerSource = sourceRoot.resolve("A.java");
+        Files.createDirectories(sourceRoot);
+        Files.writeString(runnerSource, """
+                package sample;
+                import java.nio.file.Files;
+                import java.nio.file.Path;
+                public class Runner {
+                    public static void main(String[] args) throws Exception {
+                        A.start(Path.of(args[0]));
+                        Files.writeString(Path.of(args[1]), "ready");
+                        while (!Files.exists(Path.of(args[2]))) Thread.sleep(20);
+                    }
+                }
+                """);
+        String callerSourceText = """
+                package sample;
+                import java.nio.file.Files;
+                import java.nio.file.Path;
+                import java.nio.file.StandardOpenOption;
+                public class A {
+                    public static void start(Path output) {
+                        new Thread(() -> {
+                            int previous = -1;
+                            while (true) {
+                                try {
+                                    Thread.sleep(50);
+                                } catch (Exception exception) {
+                                    exception.printStackTrace();
+                                }
+                                int current = 0;
+                                if (current != previous) {
+                                    try {
+                                        Files.writeString(output, Integer.toString(current), StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+                                    } catch (Exception exception) {
+                                        throw new RuntimeException(exception);
+                                    }
+                                    previous = current;
+                                }
+                            }
+                        }).start();
+                    }
+                }
+                """;
+        Files.writeString(callerSource, callerSourceText);
+        compile(runtimeRoot, agent, runnerSource, callerSource);
+        Path output = project.resolve("value.txt");
+        Path ready = project.resolve("ready");
+        Path stop = project.resolve("stop");
+        Path log = project.resolve("process.log");
+        Process process = new ProcessBuilder(javaExecutable, "-Xint", "-agentpath:" + nativeAgent, "-javaagent:" + agent, "-cp",
+                runtimeRoot + java.io.File.pathSeparator + agent, "sample.Runner", output.toString(), ready.toString(), stop.toString())
+                .directory(project.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            awaitFile(ready, 10);
+            awaitValueFile(output, "0", 10);
+            Files.writeString(callerSource, callerSourceText.replace("int current = 0", "int current = 1"));
+            compile(updateRoot, agent, callerSource);
+            var result = JvmUpdateClient.apply(new JvmUpdateClient.Target(Long.toString(process.pid()), "sample.Runner", List.of(runtimeRoot)),
+                    List.of(new JvmUpdateClient.ClassFile(updateRoot, Path.of("sample/A.class"))), agent);
+            if (result.applied() != 1 || !result.errors().isEmpty()) {
+                throw new AssertionError("Active lambda update failed: " + result + "\n" + Files.readString(log));
+            }
+            awaitValueFile(output, "1", 10);
+            System.out.println("PASS active lambda frame changed from 0 to 1 without restarting the application");
+        } catch (Throwable exception) {
+            System.err.println(Files.readString(log));
+            throw exception;
+        } finally {
+            Files.writeString(stop, "1");
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    private static void awaitFile(Path path, int seconds) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (!Files.exists(path) && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        if (!Files.exists(path)) {
+            throw new AssertionError("Timed out waiting for " + path);
+        }
+    }
+
+    private static void awaitValueFile(Path path, String expected, int seconds) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+        while (System.nanoTime() < deadline) {
+            if (Files.exists(path) && Files.readString(path).equals(expected)) {
+                return;
+            }
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Expected value " + expected + " in " + path + ", got " + (Files.exists(path) ? Files.readString(path) : "missing"));
     }
 
     private static void verifyAddedClassDefinition(Path testRoot, Path agent, String javaExecutable) throws Exception {

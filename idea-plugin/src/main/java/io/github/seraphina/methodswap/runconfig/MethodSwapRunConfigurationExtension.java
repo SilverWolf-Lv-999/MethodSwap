@@ -5,9 +5,12 @@ import com.intellij.execution.RunConfigurationExtension;
 import com.intellij.execution.configurations.JavaParameters;
 import com.intellij.execution.configurations.RunConfigurationBase;
 import com.intellij.execution.configurations.RunnerSettings;
+import io.github.seraphina.methodswap.process.JvmUpdateClient;
 import io.github.seraphina.methodswap.utility.AgentFileUtility;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.nio.file.Path;
 
 public final class MethodSwapRunConfigurationExtension extends RunConfigurationExtension {
     @Override
@@ -22,7 +25,15 @@ public final class MethodSwapRunConfigurationExtension extends RunConfigurationE
             if (projectPath != null) {
                 parameters.getVMParametersList().defineProperty("methodswap.projectPath", projectPath);
             }
-            String agentArgument = "-javaagent:" + AgentFileUtility.getAgentPath();
+            Path agentPath = AgentFileUtility.getAgentPath();
+            Path nativeAgentPath = JvmUpdateClient.extractNativeAgent(agentPath);
+            if (nativeAgentPath != null) {
+                String nativeAgentArgument = "-agentpath:" + nativeAgentPath.toAbsolutePath();
+                if (!parameters.getVMParametersList().getParameters().contains(nativeAgentArgument)) {
+                    parameters.getVMParametersList().add(nativeAgentArgument);
+                }
+            }
+            String agentArgument = "-javaagent:" + agentPath;
             if (!parameters.getVMParametersList().getParameters().contains(agentArgument)) {
                 parameters.getVMParametersList().add(agentArgument);
             }

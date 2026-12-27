@@ -127,9 +127,15 @@ public final class JvmUpdateClient {
                 return new Result(target.processId(), 0, skipped, List.copyOf(errors));
             }
             Files.write(manifestPath, entries, StandardCharsets.UTF_8);
+            Path nativeAgentPath = extractNativeAgent(agentPath);
             VirtualMachine virtualMachine = VirtualMachine.attach(target.processId());
             try {
-                virtualMachine.loadAgent(agentPath.toAbsolutePath().toString(), manifestPath.toString());
+                if (nativeAgentPath != null) {
+                    virtualMachine.loadAgentPath(nativeAgentPath.toString());
+                }
+                virtualMachine.loadAgent(agentPath.toAbsolutePath().toString(), nativeAgentPath == null
+                        ? manifestPath.toString()
+                        : manifestPath + "\t" + nativeAgentPath);
             } finally {
                 virtualMachine.detach();
             }
@@ -157,6 +163,29 @@ public final class JvmUpdateClient {
 
     private static String encode(String value) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static synchronized Path extractNativeAgent(Path agentPath) throws IOException {
+        if (!System.getProperty("os.name", "").toLowerCase().contains("win")
+                || !System.getProperty("os.arch", "").toLowerCase().matches("(amd64|x86_64)")) {
+            return null;
+        }
+        Path nativeDirectory = Path.of(System.getProperty("java.io.tmpdir"), "methodswap-native");
+        Files.createDirectories(nativeDirectory);
+        String nativeFileName = "methodswap-jvmti-" + Files.size(agentPath) + "-" + Files.getLastModifiedTime(agentPath).toMillis() + ".dll";
+        Path nativeAgentPath = nativeDirectory.resolve(nativeFileName);
+        if (!Files.exists(nativeAgentPath)) {
+            try (ZipFile agentZip = new ZipFile(agentPath.toFile())) {
+                var nativeEntry = agentZip.getEntry("native/windows-x86-64/methodswap-jvmti.dll");
+                if (nativeEntry == null) {
+                    return null;
+                }
+                try (var nativeInput = agentZip.getInputStream(nativeEntry)) {
+                    Files.copy(nativeInput, nativeAgentPath);
+                }
+            }
+        }
+        return nativeAgentPath;
     }
 
     public record Target(String processId, String mainClass, List<Path> classRoots) {

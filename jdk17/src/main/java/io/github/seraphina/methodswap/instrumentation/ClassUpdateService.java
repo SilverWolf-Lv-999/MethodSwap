@@ -139,6 +139,14 @@ public final class ClassUpdateService {
                 failures.add(loadedClass.getName() + ": " + exception);
             }
         }
+        if (applied > 0) {
+            JvmtiFrameService.popTopLambdaFrames(internalClassName);
+            for (Class<?> callerClass : LoadedClassRegistryUtility.findDirectCallerClasses(internalClassName, classRoot)) {
+                if (!loadedClasses.contains(callerClass)) {
+                    JvmtiFrameService.popTopLambdaFrames(callerClass.getName().replace('.', '/'));
+                }
+            }
+        }
         return applied;
     }
 }
