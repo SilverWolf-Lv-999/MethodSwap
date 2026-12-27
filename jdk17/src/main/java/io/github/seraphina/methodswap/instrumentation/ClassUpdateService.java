@@ -1,6 +1,7 @@
 package io.github.seraphina.methodswap.instrumentation;
 
 import io.github.seraphina.methodswap.utility.LoadedClassRegistryUtility;
+import io.github.seraphina.methodswap.hotspot.MethodChangeService;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -125,10 +126,16 @@ public final class ClassUpdateService {
                 previousBytecode = replacementBytecode.put(loadedClass, bytecode);
             }
             try {
-                instrumentation.redefineClasses(new ClassDefinition(loadedClass, bytecode));
+                try {
+                    instrumentation.redefineClasses(new ClassDefinition(loadedClass, bytecode));
+                } catch (UnsupportedOperationException failure) {
+                    byte[] installed = MethodChangeService.apply(instrumentation, loadedClass, bytecode, previousBytecode, replacementBytecode, failure);
+                    replacementBytecode.put(loadedClass, installed);
+                }
+                LoadedClassRegistryUtility.record(loadedClass.getClassLoader(), internalClassName, loadedClass.getProtectionDomain(), bytecode);
                 applied++;
                 LOGGER.log(System.Logger.Level.INFO, "Applied local class update: " + loadedClass.getName());
-            } catch (ClassNotFoundException | UnmodifiableClassException | RuntimeException | LinkageError exception) {
+            } catch (IOException | ClassNotFoundException | UnmodifiableClassException | RuntimeException | LinkageError exception) {
                 synchronized (replacementBytecode) {
                     if (previousBytecode == null) {
                         replacementBytecode.remove(loadedClass);

@@ -109,6 +109,45 @@ public final class HotSwapIntegrationTest {
                     throw new AssertionError("Retry after rejection failed: " + recovered);
                 }
                 awaitValue(project, "3", 5);
+                if (mode.endsWith("17")) {
+                    String extended = source.replace("private static int value()", """
+                            public static double z() { return 1.0D; }
+                            public int z(int x) { return x + 2; }
+                            private static int value()
+                            """).replace("return 0;", """
+                            try {
+                                return (int) (z() + (double) Target.class.getMethod("z").invoke(null))
+                                        + new Target().z(4);
+                            } catch (ReflectiveOperationException ex) { return -1; }
+                            """);
+                    String deleted = source.replace("return 0;", """
+                            try {
+                                Target.class.getDeclaredMethod("z");
+                                return -1;
+                            } catch (NoSuchMethodException ex) { return 12; }
+                            """);
+                    for (int value : List.of(8, 10, 12, 8, 12)) {
+                        if (value == 10) {
+                            compile(project, updateRoot, deleted.replace("public class Target {",
+                                    "public class Target { int unsupported;"), agent);
+                            var invalid = JvmUpdateClient.apply(target, update, agent);
+                            if (invalid.applied() != 0 || invalid.errors().isEmpty()) throw new AssertionError(invalid);
+                            Files.writeString(project.resolve("retransform"), "1");
+                            long retryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                            while (Files.exists(project.resolve("retransform"))) {
+                                if (System.nanoTime() > retryDeadline) throw new AssertionError("Retransform timeout");
+                                Thread.sleep(20);
+                            }
+                            awaitValue(project, "8", 5);
+                        }
+                        compile(project, updateRoot, value == 12 ? deleted : value == 10
+                                ? extended.replace("1.0D", "2.0D") : extended, agent);
+                        var change = JvmUpdateClient.apply(target, update, agent);
+                        if (change.applied() != 1 || !change.errors().isEmpty()) throw new AssertionError(change);
+                        awaitValue(project, Integer.toString(value), 5);
+                    }
+                    System.out.println("PASS " + mode + " method changes 8 -> 10 -> 12 -> 8 -> 12");
+                }
                 System.out.println("PASS " + mode + " PID=" + processId + " values=0->1->2->3; out/build mapping; schema rejection; retransform persistence; project match; JDK access");
             } catch (Throwable exception) {
                 System.err.println(Files.readString(log));
@@ -191,15 +230,23 @@ public final class HotSwapIntegrationTest {
         try {
             awaitFile(ready, 10);
             awaitValueFile(output, "0", 10);
-            Files.writeString(callerSource, callerSourceText.replace("int current = 0", "int current = 1"));
+            Files.writeString(callerSource, callerSourceText.replace("public class A {",
+                    "public class A { public static double z() { return 1.0D; }")
+                    .replace("int current = 0", "int current = (int) (5 + z())"));
             compile(updateRoot, agent, callerSource);
             var result = JvmUpdateClient.apply(new JvmUpdateClient.Target(Long.toString(process.pid()), "sample.Runner", List.of(runtimeRoot)),
                     List.of(new JvmUpdateClient.ClassFile(updateRoot, Path.of("sample/A.class"))), agent);
             if (result.applied() != 1 || !result.errors().isEmpty()) {
                 throw new AssertionError("Active lambda update failed: " + result + "\n" + Files.readString(log));
             }
-            awaitValueFile(output, "1", 10);
-            System.out.println("PASS active lambda frame changed from 0 to 1 without restarting the application");
+            awaitValueFile(output, "6", 10);
+            Files.writeString(callerSource, callerSourceText.replace("int current = 0", "int current = 5"));
+            compile(updateRoot, agent, callerSource);
+            var deleted = JvmUpdateClient.apply(new JvmUpdateClient.Target(Long.toString(process.pid()), "sample.Runner", List.of(runtimeRoot)),
+                    List.of(new JvmUpdateClient.ClassFile(updateRoot, Path.of("sample/A.class"))), agent);
+            if (deleted.applied() != 1 || !deleted.errors().isEmpty()) throw new AssertionError(deleted);
+            awaitValueFile(output, "5", 10);
+            System.out.println("PASS active lambda frame 0 -> 6 -> 5 with static double z() added and removed");
         } catch (Throwable exception) {
             System.err.println(Files.readString(log));
             throw exception;

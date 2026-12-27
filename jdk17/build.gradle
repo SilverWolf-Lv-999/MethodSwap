@@ -5,6 +5,7 @@ plugins {
 dependencies {
     api project(':common')
     implementation 'net.java.dev.jna:jna:5.17.0'
+    implementation 'org.ow2.asm:asm-tree:9.7.1'
 }
 
 java {
@@ -38,7 +39,23 @@ tasks.register('buildJvmtiNative', Exec) {
     }
 }
 
+tasks.register('buildLayoutNative', Exec) {
+    onlyIf { System.getProperty('os.name').startsWith('Windows') && System.getProperty('os.arch') in ['amd64', 'x86_64'] }
+    inputs.dir('src/main/natives')
+    def cargoTarget = layout.buildDirectory.dir('layout-native').get().asFile
+    def output = nativeOutputDirectory.get().dir('native/windows-x86-64').asFile
+    outputs.file(new File(output, 'methodswap_layout.dll'))
+    commandLine 'cargo', '+stable-x86_64-pc-windows-gnu', 'build', '--locked', '--release', '--manifest-path', 'src/main/natives/Cargo.toml', '--target-dir', cargoTarget
+    doLast {
+        project.copy {
+            from new File(cargoTarget, 'release/methodswap_layout.dll')
+            into output
+        }
+    }
+}
+
 tasks.named('processResources') {
+    dependsOn tasks.named('buildLayoutNative')
     dependsOn tasks.named('buildJvmtiNative')
 }
 
