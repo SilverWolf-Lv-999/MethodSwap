@@ -16,10 +16,22 @@ import java.util.HashSet;
 import java.util.WeakHashMap;
 
 public final class MethodChangeService {
+    public static final class PendingDeletion extends IllegalStateException {
+        PendingDeletion(Set<String> removed, Throwable cause) {
+            super("Both method versions retained; retry deletion of " + removed + ": " + cause, cause);
+        }
+    }
+
     private static final Map<Class<?>, Set<String>> NON_VIRTUAL_ADDITIONS = new WeakHashMap<>();
 
     public static synchronized byte[] apply(Instrumentation instrumentation, Class<?> owner, byte[] bytecode, byte[] previousBytes,
                                Map<Class<?>, byte[]> replacements, UnsupportedOperationException failure)
+            throws IOException, ClassNotFoundException, UnmodifiableClassException {
+        return apply(instrumentation, owner, bytecode, previousBytes, replacements, failure, true);
+    }
+
+    static byte[] apply(Instrumentation instrumentation, Class<?> owner, byte[] bytecode, byte[] previousBytes,
+                        Map<Class<?>, byte[]> replacements, UnsupportedOperationException failure, boolean transition)
             throws IOException, ClassNotFoundException, UnmodifiableClassException {
         if (Runtime.version().feature() != 17 || !System.getProperty("os.name").startsWith("Windows")
                 || !System.getProperty("os.arch").equals("amd64") || owner.isInterface()
@@ -64,6 +76,13 @@ public final class MethodChangeService {
         }
         if (removed.isEmpty() && added.isEmpty() && !normalized) throw failure;
         byte[] installed = MethodTransition.write(next);
+        if (transition && !removed.isEmpty() && current.keySet().stream().anyMatch(key -> key.startsWith("lambda$"))) {
+            if (removed.keySet().stream().anyMatch(key -> key.startsWith("lambda$"))) {
+                throw new UnsupportedOperationException("Cannot delete a lambda implementation while its call site may still be active");
+            }
+            return MethodTransition.switchLambda(instrumentation, owner, previousBytes, replacements, next,
+                    removed.keySet(), installed, !added.isEmpty(), failure);
+        }
         for (var method : next.methods) {
             if (added.containsKey(method.name + method.desc)) method.access = (method.access & ~7) | Modifier.PRIVATE;
         }
@@ -73,14 +92,9 @@ public final class MethodChangeService {
         var memory = JdkAccessUtility.getUnsafe();
         byte previous = memory.getByteVolatile(null, flag);
         boolean committed = false;
-        byte[] rollback = null;
-        if (!removed.isEmpty() && added.isEmpty() && keys.stream().anyMatch(key -> key.startsWith("lambda$"))) {
-            rollback = MethodTransition.switchLambda(instrumentation, owner, previousBytes, replacements, next, removed.keySet());
-        }
-        var active = rollback == null ? current : table.entries();
         replacements.put(owner, staged);
         try {
-            removed.forEach((key, flags) -> table.setModifiers(active.get(key),
+            removed.forEach((key, flags) -> table.setModifiers(current.get(key),
                     Modifier.PRIVATE | (Modifier.isStatic(flags) ? Modifier.STATIC : Modifier.FINAL)));
             memory.putByteVolatile(null, flag, (byte) 1);
             instrumentation.redefineClasses(new ClassDefinition(owner, staged));
@@ -88,11 +102,7 @@ public final class MethodChangeService {
         } finally {
             memory.putByteVolatile(null, flag, previous);
             if (!committed) {
-                removed.forEach((key, flags) -> table.setModifiers(active.get(key), flags));
-                if (rollback != null) {
-                    replacements.put(owner, rollback);
-                    instrumentation.redefineClasses(new ClassDefinition(owner, rollback));
-                }
+                removed.forEach((key, flags) -> table.setModifiers(current.get(key), flags));
             }
             table.invalidateReflection();
         }

@@ -21,12 +21,16 @@ public final class JvmtiFrameService {
     }
 
     public static int popTopLambdaFrames(String internalClassName) {
+        return popTopLambdaFrames(internalClassName, false);
+    }
+
+    public static int popTopLambdaFrames(String internalClassName, boolean beforeDeletion) {
         JvmtiAccess access = jvmtiAccess;
         if (access == null) {
-            return 0;
+            return beforeDeletion ? -1 : 0;
         }
         try {
-            int popped = access.popTopLambdaFrames("L" + internalClassName + ";");
+            int popped = access.popTopLambdaFrames("L" + internalClassName + ";", beforeDeletion ? 1 : 0);
             if (popped > 0) {
                 LOGGER.log(System.Logger.Level.INFO, "Popped active frames for " + internalClassName + ": " + popped);
             } else if (popped < 0) {
@@ -35,12 +39,12 @@ public final class JvmtiFrameService {
             return popped;
         } catch (RuntimeException | LinkageError exception) {
             LOGGER.log(System.Logger.Level.WARNING, "JVMTI frame processing failed for " + internalClassName + ": " + exception);
-            return 0;
+            return beforeDeletion ? -1 : 0;
         }
     }
 
     private interface JvmtiAccess extends Library {
-        int popTopLambdaFrames(String classSignature);
+        int popTopLambdaFrames(String classSignature, int beforeDeletion);
         String getLastFrameName();
     }
 }

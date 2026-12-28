@@ -184,6 +184,7 @@ public final class HotSwapIntegrationTest {
                 public class Runner {
                     public static void main(String[] args) throws Exception {
                         A.start(Path.of(args[0]));
+                        A.start(Path.of(args[0] + ".second"));
                         Files.writeString(Path.of(args[1]), "ready");
                         while (!Files.exists(Path.of(args[2]))) Thread.sleep(20);
                     }
@@ -221,15 +222,17 @@ public final class HotSwapIntegrationTest {
         Files.writeString(callerSource, callerSourceText);
         compile(runtimeRoot, agent, runnerSource, callerSource);
         Path output = project.resolve("value.txt");
+        Path second = project.resolve("value.txt.second");
         Path ready = project.resolve("ready");
         Path stop = project.resolve("stop");
         Path log = project.resolve("process.log");
-        Process process = new ProcessBuilder(javaExecutable, "-Xint", "-agentpath:" + nativeAgent, "-javaagent:" + agent, "-cp",
+        Process process = new ProcessBuilder(javaExecutable, "-agentpath:" + nativeAgent, "-javaagent:" + agent, "-cp",
                 runtimeRoot + java.io.File.pathSeparator + agent, "sample.Runner", output.toString(), ready.toString(), stop.toString())
                 .directory(project.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
         try {
             awaitFile(ready, 10);
             awaitValueFile(output, "0", 10);
+            awaitValueFile(second, "0", 10);
             Files.writeString(callerSource, callerSourceText.replace("public class A {",
                     "public class A { public static double z() { return 1.0D; }")
                     .replace("int current = 0", "int current = (int) (5 + z())"));
@@ -240,13 +243,28 @@ public final class HotSwapIntegrationTest {
                 throw new AssertionError("Active lambda update failed: " + result + "\n" + Files.readString(log));
             }
             awaitValueFile(output, "6", 10);
+            awaitValueFile(second, "6", 10);
+            for (int i = 1; i <= 5; i++) {
+                String name = "cc" + i;
+                Files.writeString(callerSource, callerSourceText.replace("public class A {",
+                        "public class A { public static double " + name + "() { return " + (6 + i) + ".0D; }")
+                        .replace("int current = 0", "int current = (int) " + name + "()"));
+                compile(updateRoot, agent, callerSource);
+                var renamed = JvmUpdateClient.apply(new JvmUpdateClient.Target(Long.toString(process.pid()), "sample.Runner", List.of(runtimeRoot)),
+                        List.of(new JvmUpdateClient.ClassFile(updateRoot, Path.of("sample/A.class"))), agent);
+                if (renamed.applied() != 1 || !renamed.errors().isEmpty()) throw new AssertionError(renamed);
+                awaitValueFile(output, Integer.toString(6 + i), 5);
+                awaitValueFile(second, Integer.toString(6 + i), 5);
+            }
             Files.writeString(callerSource, callerSourceText.replace("int current = 0", "int current = 5"));
             compile(updateRoot, agent, callerSource);
             var deleted = JvmUpdateClient.apply(new JvmUpdateClient.Target(Long.toString(process.pid()), "sample.Runner", List.of(runtimeRoot)),
                     List.of(new JvmUpdateClient.ClassFile(updateRoot, Path.of("sample/A.class"))), agent);
             if (deleted.applied() != 1 || !deleted.errors().isEmpty()) throw new AssertionError(deleted);
             awaitValueFile(output, "5", 10);
-            System.out.println("PASS active lambda frame 0 -> 6 -> 5 with static double z() added and removed");
+            awaitValueFile(second, "5", 10);
+            if (Files.readString(log).contains("NoSuchMethod")) throw new AssertionError(Files.readString(log));
+            System.out.println("PASS active lambda frame 0 -> 6 -> 7..11 -> 5 with five method renames");
         } catch (Throwable exception) {
             System.err.println(Files.readString(log));
             throw exception;

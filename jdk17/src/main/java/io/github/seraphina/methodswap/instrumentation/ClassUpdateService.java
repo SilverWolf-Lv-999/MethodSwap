@@ -135,6 +135,9 @@ public final class ClassUpdateService {
                 LoadedClassRegistryUtility.record(loadedClass.getClassLoader(), internalClassName, loadedClass.getProtectionDomain(), bytecode);
                 applied++;
                 LOGGER.log(System.Logger.Level.INFO, "Applied local class update: " + loadedClass.getName());
+            } catch (MethodChangeService.PendingDeletion pending) {
+                LoadedClassRegistryUtility.record(loadedClass.getClassLoader(), internalClassName, loadedClass.getProtectionDomain(), replacementBytecode.get(loadedClass));
+                failures.add(loadedClass.getName() + ": " + pending.getMessage());
             } catch (IOException | ClassNotFoundException | UnmodifiableClassException | RuntimeException | LinkageError exception) {
                 synchronized (replacementBytecode) {
                     if (previousBytecode == null) {

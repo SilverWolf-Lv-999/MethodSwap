@@ -49,12 +49,14 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *virtual_machine, char *options, vo
     return initializeJvmti(virtual_machine);
 }
 
-__declspec(dllexport) jint __cdecl popTopLambdaFrames(const char *class_signature) {
+__declspec(dllexport) jint __cdecl popTopLambdaFrames(const char *class_signature, jint before_deletion) {
     JavaVM *virtual_machines[1];
     jsize virtual_machine_count = 0;
     if (JNI_GetCreatedJavaVMs(virtual_machines, 1, &virtual_machine_count) != JNI_OK || virtual_machine_count == 0) {
         return -1;
     }
+    JNIEnv *jni = NULL;
+    if ((*virtual_machines[0])->GetEnv(virtual_machines[0], (void **) &jni, JNI_VERSION_1_8) != JNI_OK) return -3;
     jvmtiEnv *jvmti = methodswap_jvmti;
     if (jvmti == NULL) {
         initializeJvmti(virtual_machines[0]);
@@ -92,6 +94,7 @@ __declspec(dllexport) jint __cdecl popTopLambdaFrames(const char *class_signatur
                 has_lambda_frame = JNI_TRUE;
                 matching_lambda_frames++;
             }
+            if (declaring_class != NULL) (*jni)->DeleteLocalRef(jni, declaring_class);
             if (signature != NULL) {
                 (*jvmti)->Deallocate(jvmti, (unsigned char *) signature);
             }
@@ -102,7 +105,8 @@ __declspec(dllexport) jint __cdecl popTopLambdaFrames(const char *class_signatur
         if (!has_lambda_frame) {
             continue;
         }
-        for (jint attempt = 0; attempt < 20000; attempt++) {
+        ULONGLONG deadline = GetTickCount64() + 1500;
+        while (GetTickCount64() < deadline) {
             jvmtiError suspend_error = (*jvmti)->SuspendThread(jvmti, stack_info->thread);
             if (suspend_error != JVMTI_ERROR_NONE) {
                 snprintf(methodswap_last_frame, sizeof(methodswap_last_frame), "suspend=%d", suspend_error);
@@ -124,6 +128,7 @@ __declspec(dllexport) jint __cdecl popTopLambdaFrames(const char *class_signatur
                     snprintf(methodswap_last_frame, sizeof(methodswap_last_frame), "%s.%s", current_signature, method_name);
                     current_matches = strcmp(current_signature, class_signature) == 0 && strncmp(method_name, "lambda$", 7) == 0;
                 }
+                if (current_class != NULL) (*jni)->DeleteLocalRef(jni, current_class);
                 if (current_signature != NULL) {
                     (*jvmti)->Deallocate(jvmti, (unsigned char *) current_signature);
                 }
@@ -132,7 +137,7 @@ __declspec(dllexport) jint __cdecl popTopLambdaFrames(const char *class_signatur
                 }
             }
             jvmtiError pop_error = current_matches ? (*jvmti)->PopFrame(jvmti, stack_info->thread) : JVMTI_ERROR_OPAQUE_FRAME;
-            (*jvmti)->ResumeThread(jvmti, stack_info->thread);
+            if ((*jvmti)->ResumeThread(jvmti, stack_info->thread) != JVMTI_ERROR_NONE) break;
             if (current_matches && pop_error == JVMTI_ERROR_NONE) {
                 popped_count++;
                 break;
@@ -141,5 +146,6 @@ __declspec(dllexport) jint __cdecl popTopLambdaFrames(const char *class_signatur
         }
     }
     (*jvmti)->Deallocate(jvmti, (unsigned char *) stack_infos);
+    if (before_deletion && popped_count != matching_lambda_frames) return -3000 - (matching_lambda_frames - popped_count);
     return popped_count > 0 ? popped_count : matching_lambda_frames == 0 ? 0 : -3000 - matching_lambda_frames;
 }
